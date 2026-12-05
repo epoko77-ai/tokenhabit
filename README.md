@@ -188,6 +188,17 @@ tokenhabit은 전체 31패턴 카탈로그 인터랙티브 코칭(세션 진단�
 
 탐지 로직의 단일 진실 원천은 `tokenhabit/` 패키지 하나입니다. 스킬은 pip 설치 없이도 돌도록 `skill/scripts/_vendor/` 에 생성된 사본을 함께 배포하며, 둘이 갈라지면 `python3 skill/scripts/sync_vendor.py --check` 가 CI를 실패시킵니다.
 
+## 함께 쓰면 좋은 도구 — context-hygiene
+
+`tokenhabit`이 **세션 내부에서 반복되는 사용자의 작업 습관**(파일 리드 재탕, 장황한 출력 유도, 모델 티어 고정 등)을 채점한다면, 자매 도구 **[`context-hygiene`](https://github.com/epoko77-ai/context-hygiene)** 은 매 턴마다 반복 적재되는 **Turn-1 정적 비만**(최근 30일간 0회 호출된 전역 스킬·에이전트·플러그인·MCP 커넥터)과 **Claude Code · Codex CLI · Antigravity** 전반의 $O(N^2)$ 초장기 세션을 10초 만에 읽기 전용 X-Ray 합니다.
+
+```bash
+uvx --from git+https://github.com/epoko77-ai/context-hygiene.git context-hygiene scan --days 30
+```
+
+- 모델 다운그레이드 0%, 강제 자동 요약(auto-compact) 0%
+- 0회 호출 항목 안전 아카이브 + 외부 심링크 보호 + 1커맨드 롤백(`context-hygiene rollback latest`)
+
 ## 프라이버시
 
 모두 로컬에서 작동합니다. 내 `~/.claude` 로그 파일만 읽으며 어디로도 전송하지 않습니다. (opt-in `--ccusage` 플래그만 `npx ccusage` 를 호출하며, 이때 npm 레지스트리에 접근합니다.)

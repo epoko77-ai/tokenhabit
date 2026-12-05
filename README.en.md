@@ -216,6 +216,17 @@ Detection logic lives in one place — the `tokenhabit/` package. The skill carr
 generated copy under `skill/scripts/_vendor/` so it runs without a pip install;
 `python3 skill/scripts/sync_vendor.py --check` fails CI if the two ever drift.
 
+## Companion tool — context-hygiene
+
+While `tokenhabit` scores **in-session developer habits** (re-reading files, inviting verbose output, mid-session model swaps), its companion **[`context-hygiene`](https://github.com/epoko77-ai/context-hygiene)** runs a 10-second read-only X-ray across **Claude Code**, **Codex CLI**, and **Antigravity** to expose **Turn-1 static bloat** (0-call global skills, agents, heavy plugins, MCP connectors) and **$O(N^2)$ ultra-long sessions**:
+
+```bash
+uvx --from git+https://github.com/epoko77-ai/context-hygiene.git context-hygiene scan --days 30
+```
+
+- Zero model downgrades, zero lossy auto-compaction
+- Safe archival with external symlink protection and 1-command byte-for-byte rollback (`context-hygiene rollback latest`)
+
 ## Privacy
 
 Everything runs locally. tokenhabit only reads your own `~/.claude` log files and
