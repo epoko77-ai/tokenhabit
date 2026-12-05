@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """
-tokenhabit — hook_check.py  v1.1  (MODE4 런타임 강제 hook)
+tokenhabit — hook_check.py  v1.2  (MODE4 런타임 강제 hook)
 
 Claude Code hook으로 등록해 MODE4 행동 룰을 실시간 경고.
 경고는 stderr에만, exit 0 고정 — 절대 블로킹하지 않음.
 
 지원 이벤트:
-  UserPromptSubmit  — 모호 프롬프트(H5-01/H5-02) · 첫 메시지 긴 설명(H7-01) 감지
+  UserPromptSubmit  — 모호 프롬프트(H5-01/H5-02) · 첫 메시지 긴 설명(H7-01) · 장기 세션(H1-03) 감지
   PreToolUse(Bash)  — 대형 출력 위험 명령(H2-02/H8-02) 감지
   PreToolUse(Read)  — 이미 읽은 파일 재요청(H2-01) 감지
+  PostToolUse       — 장기 세션(H1-03) 세션당 1회 비차단 알림
 
 Usage:
   # Claude Code가 stdin으로 hook payload JSON을 전달
   python3 hook_check.py userprompt
   python3 hook_check.py pretooluse
+  python3 hook_check.py posttooluse
   python3 hook_check.py self-test
 
 settings.json 등록 예제:
@@ -30,6 +32,10 @@ settings.json 등록 예제:
         {"matcher": "Read",
           "hooks": [{"type": "command",
             "command": "python3 /path/to/skill/scripts/hook_check.py pretooluse"}]}
+      ],
+      "PostToolUse": [
+        {"hooks": [{"type": "command",
+          "command": "python3 /path/to/skill/scripts/hook_check.py posttooluse"}]}
       ]
     }
   }
@@ -45,6 +51,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 # ─── 상수 ────────────────────────────────────────────────────────────────────────
@@ -58,6 +65,13 @@ VAGUE_PROMPT_PATTERNS = [
 
 # UserPromptSubmit: 첫 메시지 긴 설명 감지 (H7-01)
 FIRST_MSG_LONG_THRESHOLD = 500          # 첫 메시지가 이 글자 이상이면 CLAUDE.md 영속화 권고
+
+# H1-03: 장기 세션 감지 (세션당 1회 비차단 경고)
+# 기준 = 도구 호출 수 또는 누적 컨텍스트 토큰. 환경변수로 조정 가능.
+LONG_SESSION_CALLS = int(os.environ.get("TOKENHABIT_WARN_CALLS", "150"))
+LONG_SESSION_CTX = int(os.environ.get("TOKENHABIT_WARN_CTX", "350000"))
+STATUSLINE_PATH = Path.home() / ".claude" / "statusline-last.json"
+STATUSLINE_MAX_AGE_SEC = 1800
 
 # PreToolUse Bash: 대형 출력 위험 명령 패턴 (H2-02/H8-02)
 # 필터 없이 대량 출력 가능성이 있는 명령들
@@ -109,6 +123,126 @@ def _session_reads_path() -> Path:
 # Read가 먼저 일어나도 H7-01이 정상 발동한다.
 def _session_seen_prompt_path() -> Path:
     return Path(tempfile.gettempdir()) / f"tokenhabit_{_session_key()}_seen_prompt"
+
+
+def _session_calls_path() -> Path:
+    return Path(tempfile.gettempdir()) / f"tokenhabit_{_session_key()}_calls"
+
+
+def _session_warned_long_path() -> Path:
+    return Path(tempfile.gettempdir()) / f"tokenhabit_{_session_key()}_warned_long"
+
+
+def _bump_session_calls(increment: bool) -> int:
+    p = _session_calls_path()
+    count = 0
+    if p.exists():
+        try:
+            count = int(p.read_text(encoding="utf-8").strip() or "0")
+        except (OSError, ValueError):
+            count = 0
+    if increment:
+        count += 1
+        try:
+            p.write_text(str(count), encoding="utf-8")
+        except OSError:
+            pass
+    return count
+
+
+def _read_statusline_metrics() -> tuple[int, int]:
+    """statusline-last.json에서 (requests, ctx_tokens) 반환. 세션 불일치/만료 시 (0, 0)."""
+    if not STATUSLINE_PATH.exists():
+        return 0, 0
+    try:
+        if time.time() - STATUSLINE_PATH.stat().st_mtime > STATUSLINE_MAX_AGE_SEC:
+            return 0, 0
+        data = json.loads(STATUSLINE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return 0, 0
+        if _PAYLOAD_SESSION_ID and data.get("session_id") and data.get("session_id") != _PAYLOAD_SESSION_ID:
+            return 0, 0
+        pc = data.get("prompt_cache") or {}
+        reqs = int(pc.get("requests") or 0) if isinstance(pc, dict) else 0
+        cw = data.get("context_window") or {}
+        ctx = 0
+        if isinstance(cw, dict):
+            cu = cw.get("current_usage") or {}
+            if isinstance(cu, dict):
+                ctx = (
+                    int(cu.get("input_tokens") or 0)
+                    + int(cu.get("cache_creation_input_tokens") or 0)
+                    + int(cu.get("cache_read_input_tokens") or 0)
+                )
+            if ctx == 0:
+                ctx = int(cw.get("total_input_tokens") or 0)
+        return reqs, ctx
+    except Exception:
+        return 0, 0
+
+
+def _read_transcript_tail_ctx(payload: dict) -> int:
+    """statusline이 없을 때 transcript_path 마지막 32KB에서 최근 usage 컨텍스트 추정."""
+    tp = payload.get("transcript_path")
+    if not isinstance(tp, str) or not tp:
+        return 0
+    p = Path(tp)
+    if not p.exists():
+        return 0
+    try:
+        size = p.stat().st_size
+        with p.open("rb") as fp:
+            if size > 32768:
+                fp.seek(-32768, os.SEEK_END)
+            tail = fp.read().decode("utf-8", errors="replace")
+        for line in reversed(tail.splitlines()):
+            if '"usage"' not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            msg = obj.get("message")
+            if isinstance(msg, dict) and isinstance(msg.get("usage"), dict):
+                u = msg["usage"]
+                return (
+                    int(u.get("input_tokens") or 0)
+                    + int(u.get("cache_creation_input_tokens") or 0)
+                    + int(u.get("cache_read_input_tokens") or 0)
+                )
+        return 0
+    except Exception:
+        return 0
+
+
+def check_session_boundary(payload: dict, increment_call: bool = False) -> None:
+    """H1-03: 장기 세션 감지 — 세션당 1회만 stderr 비차단 경고."""
+    warned_marker = _session_warned_long_path()
+    if warned_marker.exists():
+        return
+
+    calls = _bump_session_calls(increment_call)
+    sl_calls, ctx = _read_statusline_metrics()
+    if sl_calls > calls:
+        calls = sl_calls
+    if ctx == 0:
+        ctx = _read_transcript_tail_ctx(payload)
+
+    # 테스트/직접 호출 시 payload 오버라이드 지원 (선택)
+    if isinstance(payload.get("_test_calls"), int):
+        calls = max(calls, payload["_test_calls"])
+    if isinstance(payload.get("_test_ctx"), int):
+        ctx = max(ctx, payload["_test_ctx"])
+
+    if calls >= LONG_SESSION_CALLS or ctx >= LONG_SESSION_CTX:
+        warn(
+            f"[tokenhabit H1-03] 장기 세션 감지 (호출 {calls}회 / 컨텍스트 {ctx:,} tok) — "
+            "진행 중인 작업은 그대로 마치되, 다음 작업 경계에서 `/compact [포커스]` 또는 짧은 인계 노트 후 /clear 권장. (차단 아님)"
+        )
+        try:
+            warned_marker.write_text("1", encoding="utf-8")
+        except OSError:
+            pass
 
 
 def _load_session_reads() -> set[str]:
@@ -200,6 +334,8 @@ def check_userprompt(payload: dict) -> None:
             f"[tokenhabit H7-01] 첫 메시지 길이 {prompt_len:,}자 — 프로젝트 설명이 매 세션 반복되고 있을 수 있음.\n"
             "  → /init 후 CLAUDE.md에 영속화하면 세션당 재타이핑 제거."
         )
+
+    check_session_boundary(payload, increment_call=False)
 
 
 def check_pretooluse(payload: dict) -> None:
@@ -320,6 +456,17 @@ def self_test() -> int:
     warn("\n-- Test 6: Read 동일 파일 재요청 (H2-01) → 경고 있어야 함 --")
     check_pretooluse(SAMPLE_PRETOOLUSE_READ)
 
+    warn("\n-- Test 7: 장기 세션 감지 (H1-03) → 1회 경고 후 동일 세션 침묵 --")
+    wm = _session_warned_long_path()
+    cp = _session_calls_path()
+    if wm.exists():
+        wm.unlink()
+    if cp.exists():
+        cp.unlink()
+    check_session_boundary({"_test_calls": LONG_SESSION_CALLS, "_test_ctx": LONG_SESSION_CTX}, increment_call=True)
+    warn("  (위 H1-03 경고 1회 출력 후, 아래 재호출은 침묵해야 정상)")
+    check_session_boundary({"_test_calls": LONG_SESSION_CALLS + 10, "_test_ctx": LONG_SESSION_CTX + 10000}, increment_call=True)
+
     warn("\n=== self-test 완료. exit 0 ===")
     return 0
 
@@ -332,7 +479,7 @@ def main() -> int:
     )
     ap.add_argument(
         "mode",
-        choices=["userprompt", "pretooluse", "self-test"],
+        choices=["userprompt", "pretooluse", "posttooluse", "self-test"],
         help="훅 이벤트 종류 또는 self-test",
     )
     args = ap.parse_args()
@@ -354,6 +501,8 @@ def main() -> int:
             check_userprompt(payload)
         elif args.mode == "pretooluse":
             check_pretooluse(payload)
+        elif args.mode == "posttooluse":
+            check_session_boundary(payload, increment_call=True)
     except Exception:
         # 어떤 입력에도 크래시 없이 종료
         pass

@@ -126,15 +126,17 @@ skill/scripts/hook_check.py
 | UserPromptSubmit | 첫 메시지 길이 ≥500자 (프로젝트 설명 반복 의심) | H7-01 |
 | PreToolUse Bash | 필터 없는 npm test/pytest/cat *.log 등 | H2-02/H8-02 |
 | PreToolUse Read | 이미 읽은 파일 재요청 (임시파일 기반 세션 추적) | H2-01 |
+| PostToolUse (+UserPromptSubmit) | 도구 호출 ≥150회 또는 누적 컨텍스트 ≥350K 토큰 — 세션당 1회 | H1-03 |
 
 > Read 재읽기 추적은 `/tmp/tokenhabit_<session>_reads` 임시파일에 경로를 기록하는 베스트에포트 방식.  
-> `CLAUDE_SESSION_ID` 환경변수가 있으면 이를 세션 키로 사용, 없으면 ppid 폴백.
+> 세션 키는 hook payload 의 `session_id` 가 1순위, 없으면 `CLAUDE_SESSION_ID` 환경변수, 그다음 ppid 폴백.
+> H1-03 장기 세션 경고는 호출 수를 같은 방식의 임시파일로 세고, 컨텍스트는 `~/.claude/statusline-last.json`(30분 이내·같은 세션) → transcript 마지막 usage 순으로 읽는다. 기준은 `TOKENHABIT_WARN_CALLS`·`TOKENHABIT_WARN_CTX` 환경변수로 조정.
 
 ### self-test
 
 ```bash
 python3 skill/scripts/hook_check.py self-test
-# → stderr에 6가지 테스트 케이스 출력, exit 0
+# → stderr에 7가지 테스트 케이스 출력, exit 0
 ```
 
 ---
@@ -172,6 +174,16 @@ python3 skill/scripts/hook_check.py self-test
           {
             "type": "command",
             "command": "python3 /Users/YOURNAME/token-save-2/skill/scripts/hook_check.py pretooluse"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/YOURNAME/token-save-2/skill/scripts/hook_check.py posttooluse"
           }
         ]
       }

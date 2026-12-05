@@ -5,6 +5,27 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added — long-session warning in the runtime hook (H1-03)
+
+`hook_check.py posttooluse` now warns once per session when a session passes
+150 tool calls or 350K context tokens (override with `TOKENHABIT_WARN_CALLS` /
+`TOKENHABIT_WARN_CTX`). It never blocks. UserPromptSubmit runs the same check
+without counting a call. Register it under `PostToolUse` — see
+`skill/references/measurement_and_hooks.md`.
+
+### Fixed — the feature first shipped only to an installed copy
+
+It was added directly to `~/.claude/skills/tokenhabit/` with the ID **H9-01**,
+which the catalog already uses for *overlapping subscriptions*. Meanwhile the
+`settings.json` entry called a mode the repo's script did not accept, so every
+tool call printed an argparse error. The feature now lives in the repo under
+**H1-03** (compaction 버스 막차 — the catalog's long-heavy-session pattern), and
+`tests/test_hook_check.py` guards the mode, the once-per-session behaviour and the ID.
+
+---
+
 ## [1.3.2] — 2026-08-16
 
 **Three factual errors in the catalog, and a hardcoded cache TTL that is wrong for

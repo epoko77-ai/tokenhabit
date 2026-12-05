@@ -35,5 +35,8 @@ jobs:
       - name: Detector regression on a synthetic session
         run: python3 tests/test_detectors.py
 
+      - name: Hook regression (stdin payload, isolated temp state)
+        run: python3 tests/test_hook_check.py
+
       - name: Export leak tests (nothing identifying may leave the machine)
         run: python3 tests/test_export_leaks.py
